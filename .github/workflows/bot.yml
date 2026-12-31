@@ -1,0 +1,43 @@
+name: Run QQ Bot
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'bot/**'
+      - '.github/workflows/bot.yml'
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: pip install -r bot/requirements.txt
+
+      - name: Run bot
+        env:
+          QQ_APPID: ${{ secrets.QQ_APPID }}
+          QQ_SECRET: ${{ secrets.QQ_SECRET }}
+          RCON_HOST: ${{ secrets.RCON_HOST }}
+          RCON_PORT: ${{ secrets.RCON_PORT }}
+          RCON_PASSWORD: ${{ secrets.RCON_PASSWORD }}
+          GROUP_OPENID: ${{ secrets.GROUP_OPENID }}
+        run: timeout 20500 python bot/bot.py || true
+
+      - name: Trigger next run
+        if: always()
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          curl -s -X POST \
+            -H "Authorization: token $GH_PAT" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/asdsadsadasdasd317/mc-qq-bridge/actions/workflows/bot.yml/dispatches \
+            -d '{"ref":"main"}'
