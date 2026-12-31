@@ -188,7 +188,7 @@ public class Storage {
     }
 
     public boolean checkRateUuid(UUID uuid) {
-        return checkRateMap(uuid.toString(), uuidRate);
+        return checkRateMap(uuid, uuidRate);
     }
 
     private <K> boolean checkRateMap(K key, Map<K, Deque<Long>> map) {
