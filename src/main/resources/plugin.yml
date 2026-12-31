@@ -1,0 +1,8 @@
+name: MCQQBridge
+version: 1.0.0
+main: com.qqbridge.QQBridgePlugin
+api-version: '26.3'
+commands:
+  hudong:
+    description: send message to qq
+    usage: /hudong <text>
