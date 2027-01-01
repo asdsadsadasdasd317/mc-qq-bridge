@@ -1,10 +1,11 @@
 import os
+import socket
+import struct
 import base64
 import random
 import asyncio
 import logging
 import datetime
-from mcrcon import MCRcon
 import botpy
 from botpy.message import GroupMessage
 from luck_data import JIXIONG, YI_LIST, JI_LIST
@@ -17,13 +18,40 @@ RCON_PORT = int(os.getenv("RCON_PORT", "45872"))
 RCON_PASSWORD = os.getenv("RCON_PASSWORD", "")
 GROUP_OPENID = os.getenv("GROUP_OPENID", "")
 
+def _pack_packet(req_id: int, pkt_type: int, payload: str) -> bytes:
+    data = payload.encode("utf-8") + b"\x00\x00"
+    return struct.pack("<iii", len(data) + 8, req_id, pkt_type) + data
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = b""
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("rcon closed")
+        buf += chunk
+    return buf
+
+def _read_packet(sock: socket.socket):
+    length = struct.unpack("<i", _recv_exact(sock, 4))[0]
+    body = _recv_exact(sock, length)
+    req_id, pkt_type = struct.unpack("<ii", body[:8])
+    payload = body[8:].rstrip(b"\x00").decode("utf-8", errors="replace")
+    return req_id, pkt_type, payload
+
 def rcon_cmd(cmd: str) -> str:
     if not RCON_PASSWORD:
         return "ERR:NO_RCON_PASSWORD"
     try:
-        with MCRcon(RCON_HOST, RCON_PASSWORD, port=RCON_PORT) as mcr:
-            resp = mcr.command(cmd)
-            return (resp or "").strip()
+        with socket.create_connection((RCON_HOST, RCON_PORT), timeout=5) as sock:
+            sock.settimeout(5)
+            sock.sendall(_pack_packet(1, 3, RCON_PASSWORD))
+            req_id, _, _ = _read_packet(sock)
+            if req_id == -1:
+                logging.warning("RCON auth failed")
+                return "ERR:RCON_AUTH"
+            sock.sendall(_pack_packet(2, 2, cmd))
+            _, _, payload = _read_packet(sock)
+            return (payload or "").strip()
     except Exception as e:
         logging.warning("RCON error: %s", e)
         return "ERR:RCON"
@@ -184,7 +212,7 @@ class QQClient(botpy.Client):
                 if group_id:
                     for _ in range(5):
                         resp = await asyncio.to_thread(rcon_cmd, "qqbridge poll")
-                        if not resp or resp in ("NONE", "ERR:RCON") or not resp.startswith("MSG:"):
+                        if not resp or resp in ("NONE", "ERR:RCON", "ERR:RCON_AUTH") or not resp.startswith("MSG:"):
                             break
                         raw = resp[4:].strip()
                         try:

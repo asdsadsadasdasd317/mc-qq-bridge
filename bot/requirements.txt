@@ -1,2 +1,1 @@
 qq-botpy-v2
-mcrcon==0.7.0
