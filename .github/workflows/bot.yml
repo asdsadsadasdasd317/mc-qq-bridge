@@ -7,6 +7,10 @@ on:
       - 'bot/**'
       - '.github/workflows/bot.yml'
 
+concurrency:
+  group: qq-bot-run
+  cancel-in-progress: true
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
@@ -29,10 +33,17 @@ jobs:
           RCON_PORT: ${{ secrets.RCON_PORT }}
           RCON_PASSWORD: ${{ secrets.RCON_PASSWORD }}
           GROUP_OPENID: ${{ secrets.GROUP_OPENID }}
-        run: timeout 20500 python bot/bot.py || true
+        run: |
+          set +e
+          timeout 20500 python bot/bot.py
+          code=$?
+          if [ "$code" -eq 124 ]; then
+            exit 0
+          fi
+          exit $code
 
       - name: Trigger next run
-        if: always()
+        if: success()
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
