@@ -9,7 +9,8 @@ import botpy
 from botpy.message import GroupMessage
 from luck_data import JIXIONG, YI_LIST, JI_LIST
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
+logging.getLogger("botpy").setLevel(logging.INFO)
 
 RCON_HOST = os.getenv("RCON_HOST", "a7.ntol.cc")
 RCON_PORT = int(os.getenv("RCON_PORT", "45872"))
@@ -51,24 +52,130 @@ MENU_TEXT = (
 class QQClient(botpy.Client):
     async def on_ready(self):
         logging.info("Bot ready")
-        asyncio.create_task(self.poll_game_messages())
+        if not getattr(self, "poll_started", False):
+            self.poll_started = True
+            asyncio.create_task(self.poll_game_messages())
 
     async def reply_at(self, message: GroupMessage, text: str):
-        openid = getattr(message.author, "member_openid", None) or getattr(message.author, "id", "")
-        md = f'<qqbot-at-user id="{openid}" /> {text}'
         try:
             await self.api.post_group_message(
                 group_openid=message.group_openid,
-                msg_type=2,
-                markdown={"content": md},
+                msg_type=0,
+                content=text,
                 msg_id=message.id,
             )
         except Exception as e:
-            logging.warning("markdown reply failed: %s", e)
+            logging.warning("reply failed: %s", e)
             try:
                 await message.reply(content=text)
             except Exception as e2:
-                logging.warning("reply failed: %s", e2)
+                logging.warning("fallback reply failed: %s", e2)
+
+    async def on_group_at_message_create(self, message: GroupMessage):
+        await self.handle_group_message(message)
+
+    async def on_group_message_create(self, message: GroupMessage):
+        await self.handle_group_message(message)
+
+    async def handle_group_message(self, message: GroupMessage):
+        content = (message.content or "").strip()
+        openid = getattr(message.author, "member_openid", None) or getattr(message.author, "id", "")
+        role = getattr(message.author, "member_role", "member")
+        group_id = getattr(message, "group_openid", "") or ""
+        if group_id:
+            self.group_openid = group_id
+        logging.info("收到群消息 openid=%s role=%s group=%s content=%r",
+                     (openid[:8] if openid else ""), role, group_id, content)
+
+        if not getattr(self, "poll_started", False):
+            self.poll_started = True
+            asyncio.create_task(self.poll_game_messages())
+
+        if not content or content in ("菜单", "帮助", "help", "?"):
+            await self.reply_at(message, MENU_TEXT)
+            return
+
+        parts = content.split(maxsplit=1)
+        cmd = parts[0]
+        arg = parts[1].strip() if len(parts) > 1 else ""
+
+        if cmd == "1":
+            if not arg:
+                await self.reply_at(message, "请发送：绑定 验证码")
+                return
+            cmd, arg = "绑定", arg
+        elif cmd == "2":
+            cmd = "解绑"
+        elif cmd == "3":
+            cmd = "我的信息"
+        elif cmd == "4":
+            cmd = "运势"
+        elif cmd == "5":
+            if not arg:
+                await self.reply_at(message, "请发送：互通 文本")
+                return
+            cmd = "互通"
+
+        if cmd == "绑定":
+            if not arg:
+                await self.reply_at(message, "无效的验证码，请检查是否输入错误或已过期")
+                return
+            resp = await asyncio.to_thread(rcon_cmd, f"qqbridge bind {openid} {arg}")
+            if resp.startswith("OK:"):
+                await self.reply_at(message, f"绑定 {resp[3:]} 成功，你可以进入服务器了")
+            elif resp == "ERR:ALREADY":
+                await self.reply_at(message, "绑定失败，你已经绑定过账号了")
+            elif resp == "ERR:INVALID":
+                await self.reply_at(message, "无效的验证码，请检查是否输入错误或已过期")
+            else:
+                await self.reply_at(message, "绑定失败，请稍后再试")
+
+        elif cmd == "解绑":
+            target = b64(arg) if arg else "-"
+            resp = await asyncio.to_thread(rcon_cmd, f"qqbridge unbind {openid} {target}")
+            if resp.startswith("OK:"):
+                await self.reply_at(message, f"解绑 {resp[3:]} 成功")
+            elif resp == "ERR:NOT_BOUND":
+                await self.reply_at(message, "解绑失败，你还没有绑定账号")
+            elif resp == "ERR:MISMATCH":
+                await self.reply_at(message, "解绑失败，你只能解绑自己绑定的账号")
+            else:
+                await self.reply_at(message, "解绑失败，请稍后再试")
+
+        elif cmd in ("我的信息", "信息"):
+            resp = await asyncio.to_thread(rcon_cmd, f"qqbridge info {openid}")
+            if resp.startswith("OK:"):
+                data = resp[3:].split("|")
+                if len(data) >= 3:
+                    await self.reply_at(message, f"玩家：{data[0]}\n金币：{data[1]}\n在线时长：{data[2]} 分钟")
+                else:
+                    await self.reply_at(message, resp[3:])
+            elif resp == "ERR:NOT_BOUND":
+                await self.reply_at(message, "你还没有绑定账号")
+            else:
+                await self.reply_at(message, "查询失败，请稍后再试")
+
+        elif cmd in ("运势", "今日运势"):
+            await self.reply_at(message, get_luck(openid))
+
+        elif cmd == "互通":
+            if not arg:
+                await self.reply_at(message, "发送失败：内容不能为空")
+                return
+            if len(arg) > 120:
+                arg = arg[:120]
+            resp = await asyncio.to_thread(rcon_cmd, f"qqbridge say {openid} {b64(arg)}")
+            if resp == "OK":
+                await self.reply_at(message, "发送成功")
+            elif resp == "ERR:NOT_BOUND":
+                await self.reply_at(message, "发送失败，请绑定")
+            elif resp == "ERR:RATE":
+                await self.reply_at(message, "发送失败：发言过快，请稍后再试")
+            else:
+                await self.reply_at(message, "发送失败：服务器未响应")
+
+        else:
+            await self.reply_at(message, f"未知指令\n{MENU_TEXT}")
 
     async def poll_game_messages(self):
         while True:
