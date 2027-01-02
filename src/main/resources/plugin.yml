@@ -1,12 +1,16 @@
-name: MCQQBridge
+name: QuizPlugin
 version: 1.0.0
-main: com.qqbridge.QQBridgePlugin
+main: cn.quiz.QuizPlugin
 api-version: '26.3'
+authors: [you]
+description: Timed chat quiz with EssentialsX/Vault rewards
+depend: [Vault]
 commands:
-  qqbridge:
-    description: RCON bridge command
-    usage: /qqbridge
-  hudong:
-    description: send message to qq group
-    aliases: [互通]
-    usage: /互通 <文本>
+  quiz:
+    description: Force a quiz question and reset timer
+    usage: /quiz
+    permission: quiz.admin
+permissions:
+  quiz.admin:
+    description: Allows /quiz
+    default: op
