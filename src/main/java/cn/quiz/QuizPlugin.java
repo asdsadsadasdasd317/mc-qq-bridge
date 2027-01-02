@@ -1,14 +1,15 @@
 package cn.quiz;
 
+import io.papermc.paper.event.player.AsyncChatEvent;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
+import org.bukkit.Sound;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import io.papermc.paper.event.player.AsyncChatEvent;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.ServicesManager;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -32,6 +33,7 @@ public class QuizPlugin extends JavaPlugin implements Listener {
     private Object economy;
     private BukkitTask timerTask;
 
+    private final Object quizLock = new Object();
     private boolean active = false;
     private List<String> currentAnswers;
     private String currentQuestion;
@@ -133,33 +135,46 @@ public class QuizPlugin extends JavaPlugin implements Listener {
         startTimer();
         if (questions.isEmpty()) return;
         QuizEntry e = questions.get((int) (Math.random() * questions.size()));
-        currentQuestion = e.question;
-        currentAnswers = e.answers;
-        active = true;
-        Bukkit.broadcast(Component.text("服务器：", NamedTextColor.WHITE)
-                .append(Component.text(currentQuestion, NamedTextColor.GREEN)));
+        synchronized (quizLock) {
+            currentQuestion = e.question;
+            currentAnswers = e.answers;
+            active = true;
+        }
+        Bukkit.broadcast(Component.text(e.question, NamedTextColor.GREEN));
     }
 
     @EventHandler
     public void onChat(AsyncChatEvent event) {
-        if (!active || currentAnswers == null) return;
+        List<String> answersSnapshot;
+        synchronized (quizLock) {
+            if (!active || currentAnswers == null) return;
+            answersSnapshot = currentAnswers;
+        }
+
         Player player = event.getPlayer();
         String message = PlainTextComponentSerializer.plainText()
                 .serialize(event.message()).trim();
+
         boolean matched = false;
-        for (String ans : currentAnswers) {
-            if (message.equalsIgnoreCase(ans)) { matched = true; break; }
+        for (String ans : answersSnapshot) {
+            if (message.equalsIgnoreCase(ans)) {
+                matched = true;
+                break;
+            }
         }
         if (!matched) return;
 
-        active = false;
-        currentAnswers = null;
-        currentQuestion = null;
+        synchronized (quizLock) {
+            if (!active) return;
+            active = false;
+            currentAnswers = null;
+            currentQuestion = null;
+        }
 
-        boolean ok = pay(player);
         Bukkit.getScheduler().runTask(this, () -> {
-            Bukkit.broadcast(Component.text("服务器：", NamedTextColor.WHITE)
-                    .append(Component.text("恭喜 " + player.getName() + " 回答正确！", NamedTextColor.GREEN)));
+            boolean ok = pay(player);
+            player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_LEVELUP, 1.0F, 1.0F);
+            player.sendMessage(Component.text("回答正确！", NamedTextColor.GREEN));
             if (!ok) {
                 getLogger().warning("给 " + player.getName() + " 发放金币失败。");
             }
@@ -177,7 +192,6 @@ public class QuizPlugin extends JavaPlugin implements Listener {
             Class<?>[] p = m.getParameterTypes();
 
             if (name.equals("deposit")) {
-                // Vault2: deposit(String pluginName, UUID accountID, BigDecimal amount)
                 if (p.length == 3 && p[0] == String.class && p[1] == UUID.class) {
                     Object amt = (p[2] == BigDecimal.class) ? REWARD : rewardDouble;
                     try {
@@ -185,7 +199,6 @@ public class QuizPlugin extends JavaPlugin implements Listener {
                         return isSuccess(resp);
                     } catch (Exception ignored) {}
                 }
-                // Vault2: deposit(UUID accountID, BigDecimal amount)
                 if (p.length == 2 && p[0] == UUID.class) {
                     Object amt = (p[1] == BigDecimal.class) ? REWARD : rewardDouble;
                     try {
@@ -194,7 +207,6 @@ public class QuizPlugin extends JavaPlugin implements Listener {
                     } catch (Exception ignored) {}
                 }
             }
-            // Vault1 兼容: depositPlayer(OfflinePlayer, double)
             if (name.equals("depositPlayer") && p.length == 2 && p[1] == double.class) {
                 try {
                     Object resp = m.invoke(economy, player, rewardDouble);
