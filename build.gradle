@@ -8,12 +8,10 @@ version = '1.0.0'
 repositories {
     mavenCentral()
     maven { url = 'https://repo.papermc.io/repository/maven-public/' }
-    maven { url = 'https://jitpack.io' }
 }
 
 dependencies {
     compileOnly 'io.papermc.paper:paper-api:26.3.build.+'
-    compileOnly 'com.github.MilkBowl:VaultUnlockedAPI:2.21.1'
 }
 
 java {

@@ -3,8 +3,6 @@ package cn.quiz;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
-import net.milkbowl.vault2.economy.Economy;
-import net.milkbowl.vault2.economy.EconomyResponse;
 import org.bukkit.Bukkit;
 import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.Player;
@@ -12,23 +10,26 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.AsyncChatEvent;
 import org.bukkit.plugin.RegisteredServiceProvider;
+import org.bukkit.plugin.ServicesManager;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.lang.reflect.Method;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 public class QuizPlugin extends JavaPlugin implements Listener {
 
     private static final long INTERVAL_TICKS = 20L * 60 * 5;
     private static final BigDecimal REWARD = BigDecimal.valueOf(20);
 
-    private Economy economy;
+    private Object economy;
     private BukkitTask timerTask;
 
     private boolean active = false;
@@ -52,7 +53,7 @@ public class QuizPlugin extends JavaPlugin implements Listener {
             return;
         }
         if (!setupEconomy()) {
-            getLogger().severe("未找到 VaultUnlocked Economy 服务，插件禁用。");
+            getLogger().severe("未找到 VaultUnlocked / Vault Economy 服务，插件禁用。");
             Bukkit.getPluginManager().disablePlugin(this);
             return;
         }
@@ -106,11 +107,20 @@ public class QuizPlugin extends JavaPlugin implements Listener {
     }
 
     private boolean setupEconomy() {
-        RegisteredServiceProvider<Economy> rsp =
-                getServer().getServicesManager().getRegistration(Economy.class);
-        if (rsp == null) return false;
-        economy = rsp.getProvider();
-        return economy != null;
+        ServicesManager sm = getServer().getServicesManager();
+        for (Class<?> serviceClass : sm.getKnownServices()) {
+            String name = serviceClass.getName();
+            if (name.equals("net.milkbowl.vault2.economy.Economy")
+                    || name.equals("net.milkbowl.vault.economy.Economy")) {
+                RegisteredServiceProvider rsp = sm.getRegistration(serviceClass);
+                if (rsp != null && rsp.getProvider() != null) {
+                    economy = rsp.getProvider();
+                    getLogger().info("已挂接经济服务: " + name);
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void startTimer() {
@@ -157,16 +167,55 @@ public class QuizPlugin extends JavaPlugin implements Listener {
     }
 
     private boolean pay(Player player) {
-        try {
-            EconomyResponse response = economy.deposit(
-                    getName(),
-                    player.getUniqueId(),
-                    REWARD
-            );
-            return response.transactionSuccess();
-        } catch (Exception ex) {
-            getLogger().warning("发放金币异常: " + ex.getMessage());
-            return false;
+        if (economy == null) return false;
+        Class<?> clazz = economy.getClass();
+        UUID uuid = player.getUniqueId();
+        double rewardDouble = REWARD.doubleValue();
+
+        for (Method m : clazz.getMethods()) {
+            String name = m.getName();
+            Class<?>[] p = m.getParameterTypes();
+
+            if (name.equals("deposit")) {
+                // Vault2: deposit(String pluginName, UUID accountID, BigDecimal amount)
+                if (p.length == 3 && p[0] == String.class && p[1] == UUID.class) {
+                    Object amt = (p[2] == BigDecimal.class) ? REWARD : rewardDouble;
+                    try {
+                        Object resp = m.invoke(economy, getName(), uuid, amt);
+                        return isSuccess(resp);
+                    } catch (Exception ignored) {}
+                }
+                // Vault2: deposit(UUID accountID, BigDecimal amount)
+                if (p.length == 2 && p[0] == UUID.class) {
+                    Object amt = (p[1] == BigDecimal.class) ? REWARD : rewardDouble;
+                    try {
+                        Object resp = m.invoke(economy, uuid, amt);
+                        return isSuccess(resp);
+                    } catch (Exception ignored) {}
+                }
+            }
+            // Vault1 兼容: depositPlayer(OfflinePlayer, double)
+            if (name.equals("depositPlayer") && p.length == 2 && p[1] == double.class) {
+                try {
+                    Object resp = m.invoke(economy, player, rewardDouble);
+                    return isSuccess(resp);
+                } catch (Exception ignored) {}
+            }
         }
+        getLogger().warning("未找到匹配的 deposit 方法，经济类型: " + clazz.getName());
+        return false;
+    }
+
+    private boolean isSuccess(Object resp) {
+        if (resp == null) return false;
+        if (resp instanceof Boolean b) return b;
+        for (String methodName : new String[]{"transactionSuccess", "isSuccess"}) {
+            try {
+                Method m = resp.getClass().getMethod(methodName);
+                Object r = m.invoke(resp);
+                if (r instanceof Boolean b) return b;
+            } catch (Exception ignored) {}
+        }
+        return true;
     }
 }
